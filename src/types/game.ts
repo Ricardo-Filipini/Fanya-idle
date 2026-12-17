@@ -30,6 +30,7 @@ export type VfxType =
 
 export type HorizonStyle = 'mountains' | 'spires' | 'floating_isles' | 'ruins' | 'arches';
 export type WeatherStyle = 'embers' | 'rain' | 'snow' | 'data_motes' | 'mist' | 'petals';
+export type ItemRarity = 'comum' | 'incomum' | 'raro' | 'epico' | 'lendario';
 
 export interface VisualTheme {
   primaryColor: string;
@@ -187,6 +188,7 @@ export interface HeroItem {
   name: string;
   slot: string;
   rarity: string;
+  glowColor?: string;
   statBonus: Partial<StatBlock>;
   lore: string;
 }
@@ -235,10 +237,33 @@ export interface StoryLogEntry {
   actionLabel: string;
   damage?: number;
   healAmount?: number;
+  enemyDamageTaken?: number;
   xpGained?: number;
   goldGained?: number;
   decisionModel?: string;
   createdAt: string;
+}
+
+export interface StatusEffect {
+  id: string;
+  label: string;
+  stacks: number;
+}
+
+export interface EnemyIntent {
+  kind: 'quick_strike' | 'heavy_charge' | 'arcane_drain' | 'fortify';
+  label: string;
+  incomingDamage: number;
+  description: string;
+}
+
+export interface CombatState {
+  energy: number;
+  maxEnergy: number;
+  turnCount: number;
+  heroStatuses: StatusEffect[];
+  enemyStatuses: StatusEffect[];
+  enemyIntent: EnemyIntent;
 }
 
 export interface JourneyDoc {
@@ -267,6 +292,7 @@ export interface JourneyDoc {
   maxHp: number;
   currentBiomeId: string;
   mode: 'idle' | 'tactical';
+  combatState?: CombatState;
   activeQuests: WorldQuest[];
   currentChapter: {
     title: string;
@@ -314,6 +340,8 @@ export interface PartyDoc {
 export interface WorldPresenceDoc {
   id: string;
   worldId: string;
+  worldIsPublic?: boolean;
+  worldOwnerId?: string;
   uid: string;
   displayName: string;
   characterName: string;
@@ -328,6 +356,8 @@ export interface WorldPresenceDoc {
 export interface WorldMessageDoc {
   id: string;
   worldId: string;
+  worldIsPublic?: boolean;
+  worldOwnerId?: string;
   senderId: string;
   senderName: string;
   characterName: string;
@@ -360,4 +390,9 @@ export interface AiSettings {
   decisionModel: string;
   cfAccountId: string;
   cfApiToken: string;
+}
+
+export interface ForgeMessage {
+  role: 'user' | 'assistant';
+  text: string;
 }

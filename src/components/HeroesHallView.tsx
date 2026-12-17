@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   Copy,
   ImagePlus,
   Link2,
   Paperclip,
+  RotateCcw,
+  Send,
   ShieldAlert,
   Sparkles,
-  UserPlus,
-  Wand2
+  UserPlus
 } from 'lucide-react';
-import type { CharacterDoc, WorldDoc } from '../types/game';
+import type { CharacterDoc, ForgeMessage, HeroSkill, StatBlock, VisualBlueprint, WorldDoc } from '../types/game';
 import { ProceduralPortrait } from './ProceduralPortrait';
 
 interface CharSuggestion {
@@ -19,6 +21,20 @@ interface CharSuggestion {
   archetype: string;
   pitch: string;
   promptSeed: string;
+}
+
+export interface CharacterDraft {
+  name: string;
+  title: string;
+  archetype: CharacterDoc['archetype'];
+  backstory: string;
+  traits: string[];
+  baseStats: StatBlock;
+  skills: HeroSkill[];
+  starterItems: CharacterDoc['starterItems'];
+  visualBlueprint: VisualBlueprint;
+  powerSealed?: boolean;
+  sealNote?: string | null;
 }
 
 interface HeroesHallViewProps {
@@ -30,12 +46,14 @@ interface HeroesHallViewProps {
   onCloneTemplate: (templateId: string) => Promise<void>;
   onConnectToWorld: (characterId: string, worldId: string) => Promise<void>;
   onSuggestCharacters: (prompt: string) => Promise<CharSuggestion[]>;
-  onForgeCharacter: (payload: {
-    prompt: string;
+  onDraftCharacter: (payload: {
+    messages: ForgeMessage[];
+    currentDraft: CharacterDraft | null;
     fileText: string;
     referenceUrl: string;
     images: string[];
-  }) => Promise<void>;
+  }) => Promise<{ draft: CharacterDraft; assistantReply: string }>;
+  onCommitCharacterDraft: (draft: CharacterDraft) => Promise<void>;
 }
 
 export function HeroesHallView({
@@ -47,7 +65,8 @@ export function HeroesHallView({
   onCloneTemplate,
   onConnectToWorld,
   onSuggestCharacters,
-  onForgeCharacter
+  onDraftCharacter,
+  onCommitCharacterDraft
 }: HeroesHallViewProps) {
   const [prompt, setPrompt] = useState('');
   const [fileText, setFileText] = useState('');
@@ -57,6 +76,14 @@ export function HeroesHallView({
   const [suggestions, setSuggestions] = useState<CharSuggestion[]>([]);
   const [suggesting, setSuggesting] = useState(false);
   const [targetWorldByHero, setTargetWorldByHero] = useState<Record<string, string>>({});
+
+  const [messages, setMessages] = useState<ForgeMessage[]>([
+    {
+      role: 'assistant',
+      text: 'Descreva seu herói (ou envie imagem/ficha). Podemos ajustar arma, arquétipo, paleta e habilidades juntos antes de consolidar!'
+    }
+  ]);
+  const [currentDraft, setCurrentDraft] = useState<CharacterDraft | null>(null);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 2);
@@ -94,27 +121,57 @@ export function HeroesHallView({
     }
   };
 
-  const handleForgeSubmit = async (e: React.FormEvent) => {
+  const handleSendDraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onForgeCharacter({ prompt, fileText, referenceUrl, images });
+    const text = prompt.trim();
+    if (!text && !fileText && !referenceUrl && images.length === 0) return;
+
+    const nextMessages: ForgeMessage[] = [...messages, { role: 'user', text: text || 'Analisar referências enviadas.' }];
+    setMessages(nextMessages);
     setPrompt('');
+
+    try {
+      const res = await onDraftCharacter({
+        messages: nextMessages,
+        currentDraft,
+        fileText,
+        referenceUrl,
+        images
+      });
+      setCurrentDraft(res.draft);
+      setMessages((prev) => [...prev, { role: 'assistant', text: res.assistantReply }]);
+    } catch {
+      // handled by parent toast
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!currentDraft) return;
+    await onCommitCharacterDraft(currentDraft);
+    setCurrentDraft(null);
     setFileText('');
     setFileName('');
     setReferenceUrl('');
     setImages([]);
+    setMessages([
+      {
+        role: 'assistant',
+        text: 'Herói consolidado no Salão! Deseja forjar outro personagem?'
+      }
+    ]);
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      {/* Multimodal Character Forge */}
+      {/* Conversational Character Studio */}
       <section className="surface" style={{ padding: 18 }}>
         <div className="section-header" style={{ marginBottom: 12 }}>
           <div>
             <h1 style={{ fontSize: '1.25rem', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <UserPlus size={20} color="var(--world-accent)" /> Forja de Personagens (Orçamento de Poder Nv.1)
+              <UserPlus size={20} color="var(--world-accent)" /> Estúdio de Heróis (Orçamento de Poder Nv.1)
             </h1>
             <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              Crie qualquer conceito em linguagem natural ou via referências. O Árbitro garante equilíbrio multiplayer (24 pontos base + 3 habilidades animadas em código).
+              Converse para moldar silhueta, arma, história e 3 skills balanceadas (24 pontos base) antes de salvar.
             </p>
           </div>
           <button className="btn" disabled={suggesting || busy} onClick={handleSuggest}>
@@ -143,49 +200,113 @@ export function HeroesHallView({
           </div>
         )}
 
-        <form onSubmit={handleForgeSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <textarea
-            className="textarea"
-            placeholder="Descreva seu herói: origem, estilo de combate, arma, personalidade, referências visuais..."
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Link2 size={15} color="var(--text-muted)" />
-              <input
-                className="input"
-                type="url"
-                placeholder="URL de referência..."
-                value={referenceUrl}
-                onChange={(e) => setReferenceUrl(e.target.value)}
-              />
+        <div className="forge-studio">
+          <form onSubmit={handleSendDraft} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="chat-thread">
+              {messages.map((m, idx) => (
+                <div key={idx} className={`chat-bubble ${m.role}`}>
+                  {m.text}
+                </div>
+              ))}
             </div>
 
-            <label className="btn" style={{ justifyContent: 'flex-start' }}>
-              <Paperclip size={15} />
-              <span>{fileName ? `Arquivo: ${fileName}` : 'Anexar Ficha (.md / .txt)'}</span>
-              <input type="file" accept=".md,.txt,.json" hidden onChange={handleTextFileUpload} />
-            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input"
+                placeholder={
+                  currentDraft
+                    ? 'Peça um ajuste (ex.: "troca a arma para cajado e coloca aura azul")...'
+                    : 'Descreva seu personagem (origem, arma, estilo visual)...'
+                }
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy || (!prompt.trim() && !fileText && !referenceUrl && images.length === 0)}
+              >
+                <Send size={15} /> {busy ? '...' : currentDraft ? 'Refinar' : 'Esboçar'}
+              </button>
+            </div>
 
-            <label className="btn" style={{ justifyContent: 'flex-start' }}>
-              <ImagePlus size={15} />
-              <span>{images.length > 0 ? `${images.length} imagem(ns) anexada(s)` : 'Anexar Imagem de Referência'}</span>
-              <input type="file" accept="image/*" multiple hidden onChange={handleImageUpload} />
-            </label>
-          </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Link2 size={14} color="var(--text-muted)" />
+                <input
+                  className="input"
+                  style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                  type="url"
+                  placeholder="URL de referência..."
+                  value={referenceUrl}
+                  onChange={(e) => setReferenceUrl(e.target.value)}
+                />
+              </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy || (!prompt.trim() && !fileText && !referenceUrl && images.length === 0)}
-            >
-              <Wand2 size={15} /> {busy ? 'Forjando Herói...' : 'Forjar Personagem'}
-            </button>
+              <label className="btn btn-sm" style={{ justifyContent: 'flex-start' }}>
+                <Paperclip size={14} />
+                <span>{fileName ? fileName.slice(0, 18) : 'Anexar Ficha (.md/.txt)'}</span>
+                <input type="file" accept=".md,.txt,.json" hidden onChange={handleTextFileUpload} />
+              </label>
+
+              <label className="btn btn-sm" style={{ justifyContent: 'flex-start' }}>
+                <ImagePlus size={14} />
+                <span>{images.length > 0 ? `${images.length} img(s)` : 'Anexar Imagem'}</span>
+                <input type="file" accept="image/*" multiple hidden onChange={handleImageUpload} />
+              </label>
+            </div>
+          </form>
+
+          {/* Right: Live Character Draft Preview */}
+          <div className="surface-inner" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {currentDraft ? (
+              <>
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                  <ProceduralPortrait blueprint={currentDraft.visualBlueprint} name={currentDraft.name} size={62} />
+                  <div>
+                    <h3 style={{ fontSize: '1rem' }}>{currentDraft.name}</h3>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--world-accent)' }}>
+                      {currentDraft.title} · {currentDraft.archetype} · {currentDraft.visualBlueprint?.weaponType}
+                    </div>
+                  </div>
+                </div>
+                {currentDraft.powerSealed && (
+                  <div className="badge badge-crimson" style={{ borderRadius: 8, padding: '5px 8px', whiteSpace: 'normal' }}>
+                    <ShieldAlert size={13} /> <span>{currentDraft.sealNote}</span>
+                  </div>
+                )}
+                <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                  {currentDraft.backstory}
+                </p>
+                <div className="stat-grid">
+                  {Object.entries(currentDraft.baseStats).map(([k, v]) => (
+                    <div key={k} className="stat-cell">
+                      <div className="stat-label">{k}</div>
+                      <div className="stat-val">{v}</div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {(currentDraft.skills || []).map((sk) => (
+                    <span key={sk.id} className="badge">{sk.name} ({sk.vfxType})</span>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+                  <button className="btn btn-sm" onClick={() => setCurrentDraft(null)}>
+                    <RotateCcw size={13} /> Descartar
+                  </button>
+                  <button className="btn btn-sm btn-verdigris" style={{ flex: 1 }} disabled={busy} onClick={handleCommit}>
+                    <CheckCircle2 size={14} /> Consolidar Herói
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '24px 8px', textAlign: 'center' }}>
+                Envie sua ideia no chat ao lado para visualizar o retrato procedural, atributos balanceados (24 pts) e habilidades do herói.
+              </div>
+            )}
           </div>
-        </form>
+        </div>
       </section>
 
       {/* Character Roster */}

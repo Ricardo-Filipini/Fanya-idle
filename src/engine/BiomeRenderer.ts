@@ -16,11 +16,18 @@ interface WeatherMote {
   phase: number;
 }
 
+interface ParallaxProp {
+  x: number;
+  scale: number;
+  variant: number;
+}
+
 export class BiomeRenderer {
   public readonly container = new Container();
   private skyLayer = new Graphics();
   private farHorizon = new Graphics();
   private midHorizon = new Graphics();
+  private propsLayer = new Graphics();
   private groundLayer = new Graphics();
   private weatherLayer = new Graphics();
 
@@ -28,7 +35,10 @@ export class BiomeRenderer {
   private height = 540;
   private theme: VisualTheme;
   private motes: WeatherMote[] = [];
+  private props: ParallaxProp[] = [];
   private elapsed = 0;
+  private travelSpeed = 42;
+  private bossMood = false;
 
   constructor(theme: VisualTheme) {
     this.theme = theme;
@@ -36,10 +46,12 @@ export class BiomeRenderer {
       this.skyLayer,
       this.farHorizon,
       this.midHorizon,
+      this.propsLayer,
       this.groundLayer,
       this.weatherLayer
     );
     this.seedMotes();
+    this.seedProps();
     this.redrawStatic();
   }
 
@@ -55,10 +67,17 @@ export class BiomeRenderer {
     this.redrawStatic();
   }
 
+  public setTravelState(isIdleMoving: boolean, isBoss: boolean) {
+    this.travelSpeed = isIdleMoving ? (isBoss ? 14 : 46) : 0;
+    if (this.bossMood !== isBoss) {
+      this.bossMood = isBoss;
+      this.redrawStatic();
+    }
+  }
+
   private seedMotes() {
     this.motes = [];
-    const count = 42;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < 48; i++) {
       this.motes.push({
         x: Math.random() * this.width,
         y: Math.random() * this.height,
@@ -73,6 +92,17 @@ export class BiomeRenderer {
     }
   }
 
+  private seedProps() {
+    this.props = [];
+    for (let i = 0; i < 7; i++) {
+      this.props.push({
+        x: i * 190 + Math.random() * 60,
+        scale: 0.75 + Math.random() * 0.45,
+        variant: i % 3
+      });
+    }
+  }
+
   private redrawStatic() {
     const w = this.width;
     const h = this.height;
@@ -80,13 +110,12 @@ export class BiomeRenderer {
     const skyBottom = hexNum(this.theme.skyBottom, 0x2c2024);
     const primary = hexNum(this.theme.primaryColor, 0x261a18);
     const secondary = hexNum(this.theme.secondaryColor, 0x412924);
-    const accent = hexNum(this.theme.accentColor, 0xd4a359);
+    const accent = hexNum(this.bossMood ? '#c85243' : this.theme.accentColor, 0xd4a359);
     const ground = hexNum(this.theme.groundColor, 0x1a1514);
     const horizonY = h * 0.68;
 
-    // 1. Layered Sky Gradient + Celestial Body
     this.skyLayer.clear();
-    const bands = 10;
+    const bands = 12;
     for (let i = 0; i < bands; i++) {
       const t = i / (bands - 1);
       const r1 = (skyTop >> 16) & 255;
@@ -103,25 +132,22 @@ export class BiomeRenderer {
       this.skyLayer.rect(0, y0, w, horizonY / bands + 2).fill({ color: col });
     }
 
-    // Subtle stars
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 32; i++) {
       const sx = ((i * 197) % 100) * (w / 100);
       const sy = ((i * 113) % 52) * (horizonY / 100);
-      this.skyLayer.circle(sx, sy, (i % 3) * 0.5 + 0.7).fill({ color: 0xf2eadc, alpha: 0.35 });
+      this.skyLayer.circle(sx, sy, (i % 3) * 0.5 + 0.7).fill({ color: 0xf2eadc, alpha: 0.38 });
     }
 
-    // Sun / Eclipse / Moon
     const sunX = w * 0.73;
-    const sunY = h * 0.27;
-    this.skyLayer.circle(sunX, sunY, h * 0.14).fill({ color: accent, alpha: 0.11 });
-    this.skyLayer.circle(sunX, sunY, h * 0.09).fill({ color: accent, alpha: 0.22 });
-    if (this.theme.lightingMood === 'eclipse') {
-      this.skyLayer.circle(sunX, sunY, h * 0.065).fill({ color: skyTop, alpha: 0.96 }).stroke({ width: 2.5, color: accent, alpha: 0.85 });
+    const sunY = h * 0.26;
+    this.skyLayer.circle(sunX, sunY, h * 0.16).fill({ color: accent, alpha: this.bossMood ? 0.18 : 0.11 });
+    this.skyLayer.circle(sunX, sunY, h * 0.095).fill({ color: accent, alpha: 0.22 });
+    if (this.theme.lightingMood === 'eclipse' || this.bossMood) {
+      this.skyLayer.circle(sunX, sunY, h * 0.065).fill({ color: skyTop, alpha: 0.96 }).stroke({ width: 2.8, color: accent, alpha: 0.9 });
     } else {
-      this.skyLayer.circle(sunX, sunY, h * 0.055).fill({ color: accent, alpha: 0.72 });
+      this.skyLayer.circle(sunX, sunY, h * 0.055).fill({ color: accent, alpha: 0.76 });
     }
 
-    // 2. Far Horizon Silhouettes
     this.farHorizon.clear();
     const style = this.theme.horizonStyle;
     if (style === 'spires') {
@@ -130,8 +156,8 @@ export class BiomeRenderer {
         const bw = w / cols;
         const bh = h * (0.16 + ((i * 37) % 5) * 0.045);
         const bx = i * bw;
-        this.farHorizon.rect(bx + 2, horizonY - bh, bw - 6, bh + 8).fill({ color: primary, alpha: 0.82 });
-        this.farHorizon.rect(bx + bw * 0.35, horizonY - bh + 12, 3, bh * 0.55).fill({ color: accent, alpha: 0.35 });
+        this.farHorizon.rect(bx + 2, horizonY - bh, bw - 6, bh + 8).fill({ color: primary, alpha: 0.85 });
+        this.farHorizon.rect(bx + bw * 0.35, horizonY - bh + 12, 3, bh * 0.55).fill({ color: accent, alpha: 0.42 });
       }
     } else if (style === 'floating_isles') {
       const isles = [
@@ -159,7 +185,6 @@ export class BiomeRenderer {
         }
       }
     } else {
-      // Mountains
       const pts: number[] = [0, horizonY + 8];
       const steps = 9;
       for (let i = 0; i <= steps; i++) {
@@ -171,7 +196,6 @@ export class BiomeRenderer {
       this.farHorizon.poly(pts).fill({ color: primary, alpha: 0.9 });
     }
 
-    // 3. Mid Horizon ridge + atmospheric band
     this.midHorizon.clear();
     const midPts: number[] = [0, horizonY + 12];
     for (let i = 0; i <= 12; i++) {
@@ -183,30 +207,54 @@ export class BiomeRenderer {
     this.midHorizon.poly(midPts).fill({ color: secondary, alpha: 0.72 });
     this.midHorizon.rect(0, horizonY - 22, w, 28).fill({ color: skyBottom, alpha: 0.28 });
 
-    // 4. Ground Arena Stage
     this.groundLayer.clear();
     this.groundLayer.rect(0, horizonY, w, h - horizonY).fill({ color: ground });
-    this.groundLayer.rect(0, horizonY, w, 3).fill({ color: accent, alpha: 0.36 });
-    // Arena stone path & perspective markings
+    this.groundLayer.rect(0, horizonY, w, 3).fill({ color: accent, alpha: 0.4 });
     this.groundLayer
-      .ellipse(w * 0.5, h * 0.82, w * 0.42, h * 0.09)
+      .ellipse(w * 0.5, h * 0.82, w * 0.44, h * 0.095)
       .fill({ color: primary, alpha: 0.55 })
-      .stroke({ width: 1.5, color: accent, alpha: 0.22 });
+      .stroke({ width: 1.5, color: accent, alpha: 0.25 });
   }
 
   public update(dtSec: number) {
     this.elapsed += dtSec;
     const w = this.width;
     const h = this.height;
-    const accent = hexNum(this.theme.accentColor, 0xd4a359);
+    const horizonY = h * 0.68;
+    const secondary = hexNum(this.theme.secondaryColor, 0x412924);
+    const accent = hexNum(this.bossMood ? '#c85243' : this.theme.accentColor, 0xd4a359);
 
-    // Subtle parallax sway for floating isles / mid horizon
     this.farHorizon.x = Math.sin(this.elapsed * 0.25) * 4;
     this.midHorizon.x = Math.cos(this.elapsed * 0.35) * 7;
 
+    // Scrolling Parallax Props along the horizon road
+    this.propsLayer.clear();
+    for (const p of this.props) {
+      if (this.travelSpeed > 0) {
+        p.x -= this.travelSpeed * dtSec;
+        if (p.x < -80) p.x = w + 80 + Math.random() * 60;
+      }
+      const s = p.scale;
+      if (p.variant === 0) {
+        // Runic monolith / lantern post
+        this.propsLayer.rect(p.x - 5 * s, horizonY - 46 * s, 10 * s, 46 * s).fill({ color: secondary, alpha: 0.72 });
+        this.propsLayer.circle(p.x, horizonY - 50 * s, 5 * s).fill({ color: accent, alpha: 0.65 });
+      } else if (p.variant === 1) {
+        // Broken ruin stone
+        this.propsLayer.poly([
+          p.x - 14 * s, horizonY,
+          p.x - 8 * s, horizonY - 26 * s,
+          p.x + 12 * s, horizonY - 18 * s,
+          p.x + 16 * s, horizonY
+        ]).fill({ color: secondary, alpha: 0.68 });
+      } else {
+        // Road stone marker
+        this.propsLayer.ellipse(p.x, horizonY + 26, 16 * s, 4 * s).fill({ color: accent, alpha: 0.14 });
+      }
+    }
+
     this.weatherLayer.clear();
     const weather = this.theme.weather;
-
     for (const m of this.motes) {
       m.x += (m.vx + Math.sin(this.elapsed * 1.8 + m.phase) * 12) * dtSec;
       m.y += m.vy * dtSec;
@@ -236,7 +284,6 @@ export class BiomeRenderer {
           .ellipse(m.x, m.y, m.size * 1.6, m.size * 0.85)
           .fill({ color: accent, alpha: m.alpha * 0.8 });
       } else {
-        // embers
         this.weatherLayer.circle(m.x, m.y, m.size).fill({ color: accent, alpha: m.alpha });
       }
     }

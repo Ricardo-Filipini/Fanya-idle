@@ -1,0 +1,211 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - users/{userId}: uid (string <= 128, immutable), displayName (string 1..64), avatarSeed (string 1..128 or null, optional), photoURL (string 1..1024 or null, optional), createdAt (ISO UTC string, immutable), updatedAt (ISO UTC string)
+// - worlds/{worldId}: server-owned OKF world records (ownerId, isPublic, title, genre, summary, bossState, okfBundle)
+// - characters/{characterId}: server-owned balanced OKF characters (ownerId, isPublic, name, archetype, baseStats, skills, okfBundle)
+// - journeys/{journeyId}: server-owned player journey state (ownerId, worldId, characterId, level, xp, gold, inventory, combatState)
+// - parties/{partyId}: server-owned 2-4 player co-op groups (worldId, leaderId, isOpen, memberIds)
+// - worldPresence/{presenceId}: ID == worldId + '_' + uid; id, worldId, worldIsPublic (bool), worldOwnerId (string), uid (immutable), displayName, characterName, archetype (enum), level (int 1..999), biomeId, partyId (member-verified or null), status (enum), lastSeenAt (int within +/-60s of request.time)
+// - worldMessages/{messageId}: id, worldId, worldIsPublic (bool), worldOwnerId (string), senderId, senderName (bound to /users/{uid}.displayName), characterName, kind ('chat'), text (string 1..400), createdAt (ISO UTC string)
+// - partyMessages/{messageId}: server-owned private party messages scoped to memberIds (list <= 4)
+//
+// Access Matrix:
+// - users/{userId}: get authenticated (PII-free); list owner only (uid == auth.uid); create/update owner only with strict schema + ISO timestamps; delete denied
+// - worlds/{worldId}: get/list authenticated if isPublic == true || ownerId == uid; write denied (server Admin SDK only)
+// - characters/{characterId}: get/list authenticated if isPublic == true || ownerId == uid; write denied (server Admin SDK only)
+// - journeys/{journeyId}: get/list authenticated if ownerId == uid; write denied (server Admin SDK only)
+// - parties/{partyId}: get/list authenticated if isOpen == true || uid in memberIds; write denied (server Admin SDK only)
+// - worldPresence/{presenceId}: get/list authenticated if worldIsPublic == true || worldOwnerId == uid; create/update owner only verifying world access + visibility parity + party membership; delete owner only
+// - worldMessages/{messageId}: get/list authenticated if worldIsPublic == true || worldOwnerId == uid; create authenticated for kind == 'chat', senderId == auth.uid, verified world access + visibility parity, verified senderName; update/delete denied
+// - partyMessages/{messageId}: get/list authenticated if uid in memberIds; write denied (server Admin SDK only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalNonEmptyStringOrNull(data, field, maxLen) {
+      return !(field in data) || data[field] == null || isNonEmptyString(data[field], maxLen);
+    }
+
+    function isValidIsoTimestamp(val) {
+      return val is string
+        && val.size() >= 20
+        && val.size() <= 48
+        && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}([.]\\d{1,6})?Z$');
+    }
+
+    function canAccessWorld(worldId) {
+      return isNonEmptyString(worldId, 128)
+        && exists(/databases/$(database)/documents/worlds/$(worldId))
+        && (
+          get(/databases/$(database)/documents/worlds/$(worldId)).data.get('isPublic', false) == true
+          || get(/databases/$(database)/documents/worlds/$(worldId)).data.get('ownerId', '') == request.auth.uid
+        );
+    }
+
+    function matchesWorldVisibility(data) {
+      return isNonEmptyString(data.worldId, 128)
+        && exists(/databases/$(database)/documents/worlds/$(data.worldId))
+        && data.worldIsPublic is bool
+        && data.worldOwnerId is string
+        && data.worldIsPublic == get(/databases/$(database)/documents/worlds/$(data.worldId)).data.get('isPublic', false)
+        && data.worldOwnerId == get(/databases/$(database)/documents/worlds/$(data.worldId)).data.get('ownerId', '');
+    }
+
+    function isValidOptionalPartyMembership(data) {
+      return !('partyId' in data)
+        || data.partyId == null
+        || (
+          isNonEmptyString(data.partyId, 128)
+          && exists(/databases/$(database)/documents/parties/$(data.partyId))
+          && get(/databases/$(database)/documents/parties/$(data.partyId)).data.get('worldId', '') == data.worldId
+          && get(/databases/$(database)/documents/parties/$(data.partyId)).data.get('memberIds', []) is list
+          && request.auth.uid in get(/databases/$(database)/documents/parties/$(data.partyId)).data.get('memberIds', [])
+        );
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'avatarSeed', 'photoURL', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.displayName, 64)
+        && isValidIsoTimestamp(data.createdAt)
+        && isValidIsoTimestamp(data.updatedAt)
+        && isOptionalNonEmptyStringOrNull(data, 'avatarSeed', 128)
+        && isOptionalNonEmptyStringOrNull(data, 'photoURL', 1024);
+    }
+
+    function isValidWorldPresence(data) {
+      return data.keys().hasAll(['id', 'worldId', 'worldIsPublic', 'worldOwnerId', 'uid', 'displayName', 'characterName', 'archetype', 'level', 'biomeId', 'status', 'lastSeenAt'])
+        && data.keys().hasOnly(['id', 'worldId', 'worldIsPublic', 'worldOwnerId', 'uid', 'displayName', 'characterName', 'archetype', 'level', 'biomeId', 'partyId', 'status', 'lastSeenAt'])
+        && isNonEmptyString(data.id, 260)
+        && isNonEmptyString(data.worldId, 128)
+        && data.worldIsPublic is bool
+        && isNonEmptyString(data.worldOwnerId, 128)
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.displayName, 64)
+        && isNonEmptyString(data.characterName, 64)
+        && data.archetype in ['blade', 'arcanist', 'warden', 'ranger', 'techsmith', 'monolith', 'beast', 'wraith', 'explorer']
+        && data.level is int && data.level >= 1 && data.level <= 999
+        && isNonEmptyString(data.biomeId, 64)
+        && isOptionalNonEmptyStringOrNull(data, 'partyId', 128)
+        && data.status in ['idle', 'tactical', 'observing']
+        && data.lastSeenAt is int
+        && data.lastSeenAt >= request.time.toMillis() - 60000
+        && data.lastSeenAt <= request.time.toMillis() + 60000;
+    }
+
+    function isValidWorldMessage(data) {
+      return data.keys().hasAll(['id', 'worldId', 'worldIsPublic', 'worldOwnerId', 'senderId', 'senderName', 'characterName', 'kind', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'worldId', 'worldIsPublic', 'worldOwnerId', 'senderId', 'senderName', 'characterName', 'kind', 'text', 'createdAt'])
+        && isNonEmptyString(data.id, 128)
+        && isNonEmptyString(data.worldId, 128)
+        && data.worldIsPublic is bool
+        && isNonEmptyString(data.worldOwnerId, 128)
+        && isNonEmptyString(data.senderId, 128)
+        && isNonEmptyString(data.senderName, 64)
+        && isNonEmptyString(data.characterName, 64)
+        && data.kind == 'chat'
+        && isNonEmptyString(data.text, 400)
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isAuthenticated();
+      allow list: if isAuthenticated() && resource.data.get('uid', '') == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == userId;
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if false;
+    }
+
+    match /worlds/{worldId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.get('isPublic', false) == true || resource.data.get('ownerId', '') == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /characters/{characterId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.get('isPublic', false) == true || resource.data.get('ownerId', '') == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /journeys/{journeyId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.get('ownerId', '') == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /parties/{partyId} {
+      allow get, list: if isAuthenticated()
+        && (
+          resource.data.get('isOpen', false) == true
+          || (resource.data.get('memberIds', []) is list && request.auth.uid in resource.data.get('memberIds', []))
+        );
+      allow write: if false;
+    }
+
+    match /worldPresence/{presenceId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.get('worldIsPublic', false) == true || resource.data.get('worldOwnerId', '') == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidWorldPresence(request.resource.data)
+        && canAccessWorld(request.resource.data.worldId)
+        && matchesWorldVisibility(request.resource.data)
+        && isValidOptionalPartyMembership(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.id == presenceId
+        && presenceId == request.resource.data.worldId + '_' + request.auth.uid;
+      allow update: if isAuthenticated()
+        && isValidWorldPresence(request.resource.data)
+        && isValidOptionalPartyMembership(request.resource.data)
+        && resource.data.get('uid', '') == request.auth.uid
+        && areImmutableFieldsUnchanged(['id', 'uid', 'worldId', 'worldIsPublic', 'worldOwnerId']);
+      allow delete: if isAuthenticated()
+        && resource.data.get('uid', '') == request.auth.uid;
+    }
+
+    match /worldMessages/{messageId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.get('worldIsPublic', false) == true || resource.data.get('worldOwnerId', '') == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidWorldMessage(request.resource.data)
+        && canAccessWorld(request.resource.data.worldId)
+        && matchesWorldVisibility(request.resource.data)
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.id == messageId
+        && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          || request.resource.data.senderName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('displayName', '')
+        );
+      allow update, delete: if false;
+    }
+
+    match /partyMessages/{messageId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.get('memberIds', []) is list
+        && request.auth.uid in resource.data.get('memberIds', []);
+      allow write: if false;
+    }
+  }
+}

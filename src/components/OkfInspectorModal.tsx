@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, Copy, Check, X } from 'lucide-react';
+import { BookOpen, Copy, Check, Download, X } from 'lucide-react';
 import type { OkfBundle } from '../types/game';
 
 interface OkfInspectorModalProps {
@@ -24,6 +24,18 @@ export function OkfInspectorModal({ title, bundle, onClose }: OkfInspectorModalP
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
+
+  const triggerDownload = (filename: string, content: string, mime = 'text/plain;charset=utf-8') => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'fanya-okf';
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -67,10 +79,22 @@ export function OkfInspectorModal({ title, bundle, onClose }: OkfInspectorModalP
           ))}
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn btn-sm" onClick={handleCopy}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-sm"
+            onClick={() => triggerDownload(`${slug}-index.md`, bundle.indexMd, 'text/markdown;charset=utf-8')}
+          >
+            <Download size={14} /> Baixar index.md
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => triggerDownload(`${slug}-okf.json`, JSON.stringify(bundle, null, 2), 'application/json')}
+          >
+            <Download size={14} /> Baixar OKF (.json)
+          </button>
+          <button className="btn btn-sm btn-primary" onClick={handleCopy}>
             {copied ? <Check size={14} /> : <Copy size={14} />}
-            {copied ? 'Copiado!' : 'Copiar Markdown OKF'}
+            {copied ? 'Copiado!' : 'Copiar Markdown'}
           </button>
         </div>
 

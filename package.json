@@ -1,7 +1,7 @@
 {
   "name": "fanya-idle",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "express": "^5.1.0",
+    "firebase": "^11.6.0",
+    "firebase-admin": "^13.2.0",
     "lucide-react": "^0.511.0",
     "pixi.js": "^8.9.2",
     "react": "^19.1.0",

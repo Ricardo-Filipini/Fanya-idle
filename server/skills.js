@@ -53,6 +53,17 @@ Rules:
 }
 `;
 
+export const WORLD_REFINER_SKILL = `
+SKILL: CONVERSATIONAL_WORLD_REFINER (OKF v0.3 Co-Creation)
+You are collaborating interactively with a game designer in Brazilian Portuguese (pt-BR) to create or refine an RPG World draft before saving it.
+If currentDraft is provided, preserve everything the user didn't ask to change and evolve ONLY the parts requested.
+Return ONLY valid JSON:
+{
+  "assistantReply": "Friendly 1-3 sentence response in pt-BR explaining what you refined and asking if they want to tweak anything else before consolidating.",
+  "draft": { /* full World JSON matching WORLD_ARCHITECT_SKILL */ }
+}
+`;
+
 export const CHARACTER_FORGE_SKILL = `
 SKILL: CHARACTER_FORGE (OKF v0.3 Portable Hero + Lv 1 Power Budget)
 You forge a portable Level 1 RPG character in Brazilian Portuguese (pt-BR).
@@ -71,8 +82,8 @@ Return ONLY valid JSON matching:
   "baseStats": { "vit": 5, "pwr": 5, "arc": 5, "agi": 5, "res": 4 },
   "skills": [
     { "id": "sk-1", "name": "string", "description": "string", "damageMult": 1.25, "cooldownSec": 3, "cost": 0, "vfxType": "slash_arc", "target": "enemy", "effect": "strike" },
-    { "id": "sk-2", "name": "string", "description": "string", "damageMult": 1.65, "cooldownSec": 6, "cost": 15, "vfxType": "fireball", "target": "enemy", "effect": "burn" },
-    { "id": "sk-3", "name": "string", "description": "string", "damageMult": 1.0, "cooldownSec": 8, "cost": 20, "vfxType": "aegis_dome", "target": "self", "effect": "shield_heal" }
+    { "id": "sk-2", "name": "string", "description": "string", "damageMult": 1.65, "cooldownSec": 6, "cost": 25, "vfxType": "fireball", "target": "enemy", "effect": "burn" },
+    { "id": "sk-3", name: "string", "description": "string", "damageMult": 1.0, "cooldownSec": 8, "cost": 30, "vfxType": "aegis_dome", "target": "self", "effect": "shield_heal" }
   ],
   "starterItems": [
     { "id": "it-1", "name": "string", "slot": "weapon", "rarity": "comum", "statBonus": { "pwr": 2 }, "lore": "string" },
@@ -90,14 +101,34 @@ Return ONLY valid JSON matching:
 }
 `;
 
+export const CHARACTER_REFINER_SKILL = `
+SKILL: CONVERSATIONAL_CHARACTER_REFINER (OKF v0.3 Co-Creation)
+You are collaborating interactively with a player in Brazilian Portuguese (pt-BR) to create or refine a Level 1 Hero draft.
+Respect the 24-point Power Budget. If currentDraft exists, evolve it per the latest message.
+Return ONLY valid JSON:
+{
+  "assistantReply": "Friendly 1-2 sentence response in pt-BR describing the update.",
+  "draft": { /* full Character JSON matching CHARACTER_FORGE_SKILL */ }
+}
+`;
+
+export const ITEM_SMITHY_SKILL = `
+SKILL: WORLD_SMITHY (Balanced RPG Equipment Forging)
+Forge 1 unique RPG item tailored to the World's theme, Hero archetype, and requested slot ("weapon" | "relic" | "charm") in pt-BR.
+Keep statBonus balanced (total bonus sum between 3 and 5 across vit/pwr/arc/agi/res).
+Return ONLY valid JSON:
+{
+  "name": "string",
+  "slot": "weapon|relic|charm",
+  "rarity": "raro|epico|lendario",
+  "statBonus": { "pwr": 2, "arc": 2 },
+  "lore": "1-2 evocative sentences in pt-BR"
+}
+`;
+
 export const SYNERGY_WEAVER_SKILL = `
 SKILL: SYNERGY_WEAVER (Character x World Connection Ritual)
 Given a Character OKF profile, a World OKF profile, and calibrated Decision Model scores, weave how this specific hero manifests in this world (in pt-BR).
-Produce concrete correlations:
-- 2 Synergies (where character traits resonate with world rules/factions) with small mechanical stat modifiers (+1..+3)
-- 1 Friction/Weakness (interesting dramatic tension with a world law or faction)
-- Adapted signature flavor for their 3 skills and 1 unique Worldbound Starter Relic
-- An atmospheric Opening Chapter (3-4 sentences) and 2 immediate narrative choices.
 Return ONLY valid JSON:
 {
   "originHook": "string",

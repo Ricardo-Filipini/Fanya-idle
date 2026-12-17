@@ -84,6 +84,7 @@ export class GameStage {
     const worldChanged = this.world?.id !== options.world.id;
     const bossChanged = this.fightingBoss !== Boolean(options.fightingBoss);
     const charChanged = this.journey?.characterId !== options.journey?.characterId;
+    const biomeChanged = this.journey?.currentBiomeId !== options.journey?.currentBiomeId;
     const partyCountChanged = (options.partyMembers?.length || 0) !== this.partyMembers.length;
 
     this.world = options.world;
@@ -92,15 +93,35 @@ export class GameStage {
     this.fightingBoss = Boolean(options.fightingBoss);
     this.mode = options.journey?.mode || 'idle';
 
-    if (this.app && (worldChanged || bossChanged || charChanged || partyCountChanged || !this.heroRig)) {
+    this.biomeRenderer?.setTravelState(this.mode === 'idle', this.fightingBoss);
+    this.heroRig?.setWalking(this.mode === 'idle');
+
+    if (this.app && (worldChanged || bossChanged || charChanged || biomeChanged || partyCountChanged || !this.heroRig)) {
       this.applyScene();
     } else if (this.heroRig && this.journey) {
       this.heroRig.setHpRatio((this.journey.hp || 1) / Math.max(1, this.journey.maxHp || 1));
+      this.heroRig.setLabel(`${this.journey.characterName} (Nv.${this.journey.level})`);
+      if (this.journey.visualBlueprint) {
+        this.heroRig.updateBlueprint(this.journey.visualBlueprint);
+      }
     }
   }
 
   public setMode(mode: 'idle' | 'tactical') {
     this.mode = mode;
+    this.biomeRenderer?.setTravelState(mode === 'idle', this.fightingBoss);
+    this.heroRig?.setWalking(mode === 'idle');
+  }
+
+  public spawnLootVisual(rarityColor = '#5f9dc7') {
+    if (!this.heroRig || !this.enemyRig) return;
+    this.vfx.spawnLootOrb(
+      this.enemyRig.root.x,
+      this.enemyRig.root.y - 24,
+      this.heroRig.root.x,
+      this.heroRig.root.y - 36,
+      rarityColor
+    );
   }
 
   public playSkill(skill: HeroSkill, damage: number, healAmount = 0) {
@@ -114,10 +135,10 @@ export class GameStage {
     this.vfx.spawnSkillEffect(skill.vfxType, from, to, accent);
 
     if (healAmount > 0) {
-      this.vfx.spawnDamageText(this.heroRig.root.x, this.heroRig.root.y - 82, `+${healAmount} HP`, 'heal');
+      this.vfx.spawnDamageText(this.heroRig.root.x, this.heroRig.root.y - 84, `+${healAmount} HP`, 'heal');
     } else if (damage > 0) {
       this.enemyRig.play('hit', 0.32);
-      this.vfx.spawnDamageText(this.enemyRig.root.x, this.enemyRig.root.y - 78, `-${damage}`, 'crit');
+      this.vfx.spawnDamageText(this.enemyRig.root.x, this.enemyRig.root.y - 80, `-${damage}`, 'crit');
       this.damageEnemyLocal(damage);
     }
   }
@@ -153,6 +174,7 @@ export class GameStage {
     } else {
       this.biomeRenderer.setTheme(this.world.visualTheme);
     }
+    this.biomeRenderer.setTravelState(this.mode === 'idle', this.fightingBoss);
     this.biomeRenderer.resize(w, h);
 
     this.actorsLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
@@ -160,17 +182,16 @@ export class GameStage {
 
     const groundY = h * 0.8;
 
-    // Hero
     const heroBp = this.journey?.visualBlueprint || DEFAULT_HERO_BP;
     const heroLabel = this.journey ? `${this.journey.characterName} (Nv.${this.journey.level})` : 'Explorador (Preview)';
     this.heroRig = new CharacterRig(heroLabel, heroBp, { facing: 1 });
     this.heroRig.setBasePosition(w * 0.28, groundY);
+    this.heroRig.setWalking(this.mode === 'idle');
     if (this.journey) {
       this.heroRig.setHpRatio(this.journey.hp / Math.max(1, this.journey.maxHp));
     }
     this.actorsLayer.addChild(this.heroRig.root);
 
-    // Co-op Party Allies (up to 3 companions behind/beside hero)
     const others = this.partyMembers.filter((m) => m.characterName !== this.journey?.characterName).slice(0, 3);
     others.forEach((ally, idx) => {
       const rig = new CharacterRig(
@@ -179,11 +200,11 @@ export class GameStage {
         { facing: 1 }
       );
       rig.setBasePosition(w * (0.17 - idx * 0.055), groundY + (idx % 2 === 0 ? -18 : 16));
+      rig.setWalking(this.mode === 'idle');
       this.allyRigs.push(rig);
       this.actorsLayer.addChild(rig.root);
     });
 
-    // Enemy or World Boss
     this.spawnCurrentEnemy(w, groundY);
   }
 
@@ -247,7 +268,7 @@ export class GameStage {
   }
 
   private damageEnemyLocal(damage: number) {
-    if (!this.enemyRig || !this.app || !this.world) return;
+    if (!this.enemyRig || !this.app || !this.world || !this.heroRig) return;
     this.mobHp = Math.max(0, this.mobHp - damage);
     this.enemyRig.setHpRatio(this.mobHp / Math.max(1, this.mobMaxHp));
 
@@ -255,6 +276,13 @@ export class GameStage {
       const mobName = this.world.mobs?.[this.currentMobIndex % Math.max(1, this.world.mobs.length)]?.name || 'Sentinela';
       this.enemyRig.play('defeat', 0.45);
       this.vfx.spawnDamageText(this.enemyRig.root.x, this.enemyRig.root.y - 98, '+XP +Ouro', 'gold');
+      this.vfx.spawnLootOrb(
+        this.enemyRig.root.x,
+        this.enemyRig.root.y - 24,
+        this.heroRig.root.x,
+        this.heroRig.root.y - 36,
+        this.world.visualTheme?.accentColor || '#d4a359'
+      );
       this.callbacks.onIdleKill?.({ mobName, isBossHit: false, bossDamage: 0 });
       this.currentMobIndex++;
       setTimeout(() => {
@@ -287,7 +315,6 @@ export class GameStage {
       this.worldContainer.y = 0;
     }
 
-    // Idle auto-battle choreography
     if (this.mode === 'idle' && this.heroRig && this.enemyRig) {
       this.idleCooldown -= dtSec;
       this.enemyCooldown -= dtSec;
@@ -319,7 +346,6 @@ export class GameStage {
         this.vfx.spawnDamageText(this.enemyRig.root.x, this.enemyRig.root.y - 74, `-${dmg}`, 'damage');
         this.damageEnemyLocal(dmg);
 
-        // Allies chime in visually
         for (const ally of this.allyRigs) {
           ally.play('attack', 0.32);
         }

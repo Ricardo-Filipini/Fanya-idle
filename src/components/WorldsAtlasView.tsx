@@ -1,21 +1,35 @@
 import { useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   Compass,
   GitFork,
   ImagePlus,
   Link2,
   Paperclip,
+  RotateCcw,
+  Send,
   Sparkles,
   Wand2
 } from 'lucide-react';
-import type { WorldDoc } from '../types/game';
+import type { ForgeMessage, OkfBundle, WorldDoc } from '../types/game';
 
 interface WorldSuggestion {
   title: string;
   genre: string;
   pitch: string;
   promptSeed: string;
+}
+
+export interface WorldDraft {
+  title: string;
+  genre: string;
+  summary: string;
+  rules: WorldDoc['rules'];
+  biomes: WorldDoc['biomes'];
+  factions: WorldDoc['factions'];
+  boss: WorldDoc['boss'];
+  visualTheme: WorldDoc['visualTheme'];
 }
 
 interface WorldsAtlasViewProps {
@@ -26,12 +40,14 @@ interface WorldsAtlasViewProps {
   onInspectOkf: (world: WorldDoc) => void;
   onForkWorld: (worldId: string, twist: string) => Promise<void>;
   onSuggestWorlds: (prompt: string) => Promise<WorldSuggestion[]>;
-  onForgeWorld: (payload: {
-    prompt: string;
+  onDraftWorld: (payload: {
+    messages: ForgeMessage[];
+    currentDraft: WorldDraft | null;
     fileText: string;
     referenceUrl: string;
     images: string[];
-  }) => Promise<void>;
+  }) => Promise<{ draft: WorldDraft; assistantReply: string; okfPreview?: OkfBundle }>;
+  onCommitWorldDraft: (draft: WorldDraft) => Promise<void>;
 }
 
 export function WorldsAtlasView({
@@ -42,7 +58,8 @@ export function WorldsAtlasView({
   onInspectOkf,
   onForkWorld,
   onSuggestWorlds,
-  onForgeWorld
+  onDraftWorld,
+  onCommitWorldDraft
 }: WorldsAtlasViewProps) {
   const [prompt, setPrompt] = useState('');
   const [fileText, setFileText] = useState('');
@@ -51,6 +68,14 @@ export function WorldsAtlasView({
   const [images, setImages] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<WorldSuggestion[]>([]);
   const [suggesting, setSuggesting] = useState(false);
+
+  const [messages, setMessages] = useState<ForgeMessage[]>([
+    {
+      role: 'assistant',
+      text: 'Descreva o mundo que você imagina. Você pode conversar comigo em várias rodadas para refinar clima, facções, regras e visual antes de consolidá-lo no Atlas!'
+    }
+  ]);
+  const [currentDraft, setCurrentDraft] = useState<WorldDraft | null>(null);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 2);
@@ -88,27 +113,57 @@ export function WorldsAtlasView({
     }
   };
 
-  const handleForgeSubmit = async (e: React.FormEvent) => {
+  const handleSendDraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onForgeWorld({ prompt, fileText, referenceUrl, images });
+    const text = prompt.trim();
+    if (!text && !fileText && !referenceUrl && images.length === 0) return;
+
+    const nextMessages: ForgeMessage[] = [...messages, { role: 'user', text: text || 'Analisar referências anexadas.' }];
+    setMessages(nextMessages);
     setPrompt('');
+
+    try {
+      const res = await onDraftWorld({
+        messages: nextMessages,
+        currentDraft,
+        fileText,
+        referenceUrl,
+        images
+      });
+      setCurrentDraft(res.draft);
+      setMessages((prev) => [...prev, { role: 'assistant', text: res.assistantReply }]);
+    } catch {
+      // handled by parent toast
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!currentDraft) return;
+    await onCommitWorldDraft(currentDraft);
+    setCurrentDraft(null);
     setFileText('');
     setFileName('');
     setReferenceUrl('');
     setImages([]);
+    setMessages([
+      {
+        role: 'assistant',
+        text: 'Mundo consolidado no Atlas OKF! Quer começar outro conceito?'
+      }
+    ]);
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      {/* Multimodal World Forge */}
+      {/* Conversational Multimodal World Studio */}
       <section className="surface" style={{ padding: 18 }}>
         <div className="section-header" style={{ marginBottom: 12 }}>
           <div>
             <h1 style={{ fontSize: '1.25rem', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Wand2 size={20} color="var(--world-accent)" /> Forja Multimodal de Mundos (OKF v0.3)
+              <Wand2 size={20} color="var(--world-accent)" /> Estúdio Conversacional de Mundos (OKF v0.3)
             </h1>
             <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              Converse em linguagem natural, anexe imagens, arquivos de lore (.md/.txt) ou cole URLs de referência para criar um mundo vivo com biomas, regras, monstros e visual procedural.
+              Converse, refine detalhes ao vivo e anexe imagens, lore (.md/.txt) ou URLs antes de consolidar no Atlas.
             </p>
           </div>
           <button className="btn" disabled={suggesting || busy} onClick={handleSuggest}>
@@ -137,49 +192,107 @@ export function WorldsAtlasView({
           </div>
         )}
 
-        <form onSubmit={handleForgeSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <textarea
-            className="textarea"
-            placeholder="Descreva seu mundo: estética, leis de magia/tecnologia, atmosfera, facções, monstros e o Chefe de Mundo..."
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Link2 size={15} color="var(--text-muted)" />
-              <input
-                className="input"
-                type="url"
-                placeholder="URL de referência (wiki, lore, artigo)..."
-                value={referenceUrl}
-                onChange={(e) => setReferenceUrl(e.target.value)}
-              />
+        <div className="forge-studio">
+          {/* Left: Iterative Chat + Multimodal Inputs */}
+          <form onSubmit={handleSendDraft} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="chat-thread">
+              {messages.map((m, idx) => (
+                <div key={idx} className={`chat-bubble ${m.role}`}>
+                  {m.text}
+                </div>
+              ))}
             </div>
 
-            <label className="btn" style={{ justifyContent: 'flex-start' }}>
-              <Paperclip size={15} />
-              <span>{fileName ? `Arquivo: ${fileName}` : 'Anexar Lore (.md / .txt)'}</span>
-              <input type="file" accept=".md,.txt,.json" hidden onChange={handleTextFileUpload} />
-            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input"
+                placeholder={
+                  currentDraft
+                    ? 'Peça um ajuste (ex.: "deixa o clima mais sombrio e muda a segunda facção para alquimistas")...'
+                    : 'Descreva o mundo inicial (tema, atmosfera, regras, facções, monstros)...'
+                }
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy || (!prompt.trim() && !fileText && !referenceUrl && images.length === 0)}
+              >
+                <Send size={15} /> {busy ? '...' : currentDraft ? 'Refinar' : 'Esboçar'}
+              </button>
+            </div>
 
-            <label className="btn" style={{ justifyContent: 'flex-start' }}>
-              <ImagePlus size={15} />
-              <span>{images.length > 0 ? `${images.length} imagem(ns) anexada(s)` : 'Anexar Referência Visual'}</span>
-              <input type="file" accept="image/*" multiple hidden onChange={handleImageUpload} />
-            </label>
-          </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Link2 size={14} color="var(--text-muted)" />
+                <input
+                  className="input"
+                  style={{ padding: '6px 9px', fontSize: '0.78rem' }}
+                  type="url"
+                  placeholder="URL de referência..."
+                  value={referenceUrl}
+                  onChange={(e) => setReferenceUrl(e.target.value)}
+                />
+              </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={busy || (!prompt.trim() && !fileText && !referenceUrl && images.length === 0)}
-            >
-              <Wand2 size={15} /> {busy ? 'Forjando Mundo em OKF...' : 'Forjar Mundo Agora'}
-            </button>
+              <label className="btn btn-sm" style={{ justifyContent: 'flex-start' }}>
+                <Paperclip size={14} />
+                <span>{fileName ? fileName.slice(0, 18) : 'Anexar Lore (.md/.txt)'}</span>
+                <input type="file" accept=".md,.txt,.json" hidden onChange={handleTextFileUpload} />
+              </label>
+
+              <label className="btn btn-sm" style={{ justifyContent: 'flex-start' }}>
+                <ImagePlus size={14} />
+                <span>{images.length > 0 ? `${images.length} img(s)` : 'Anexar Imagem'}</span>
+                <input type="file" accept="image/*" multiple hidden onChange={handleImageUpload} />
+              </label>
+            </div>
+          </form>
+
+          {/* Right: Live World Draft Preview */}
+          <div className="surface-inner" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {currentDraft ? (
+              <>
+                <div
+                  className="world-banner"
+                  style={{
+                    height: 92,
+                    background: `linear-gradient(160deg, ${currentDraft.visualTheme?.skyTop || '#111'} 0%, ${currentDraft.visualTheme?.skyBottom || '#2b2024'} 60%, ${currentDraft.visualTheme?.groundColor || '#1b1515'} 100%)`
+                  }}
+                >
+                  <div>
+                    <span className="badge badge-accent">{currentDraft.genre}</span>
+                    <h3 style={{ fontSize: '1rem', marginTop: 4 }}>{currentDraft.title}</h3>
+                  </div>
+                </div>
+                <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                  {currentDraft.summary}
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <span className="badge">Horizonte: {currentDraft.visualTheme?.horizonStyle}</span>
+                  <span className="badge">Clima: {currentDraft.visualTheme?.weather}</span>
+                  <span className="badge">Chefe: {currentDraft.boss?.name}</span>
+                </div>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  <strong>Facções:</strong> {(currentDraft.factions || []).map((f) => f.name).join(' vs. ')}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 'auto' }}>
+                  <button className="btn btn-sm" onClick={() => setCurrentDraft(null)}>
+                    <RotateCcw size={13} /> Descartar
+                  </button>
+                  <button className="btn btn-sm btn-verdigris" style={{ flex: 1 }} disabled={busy} onClick={handleCommit}>
+                    <CheckCircle2 size={14} /> Consolidar no Atlas OKF
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '24px 8px', textAlign: 'center' }}>
+                Envie sua primeira ideia no chat ao lado para gerar o preview ao vivo do mundo, regras, biomas e paleta visual.
+              </div>
+            )}
           </div>
-        </form>
+        </div>
       </section>
 
       {/* Worlds Catalog */}

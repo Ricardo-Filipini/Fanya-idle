@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { Compass, Cpu, Globe, Shield, Swords, Users } from 'lucide-react';
+import { Compass, Cpu, Globe, Shield, Swords, Users, Volume2, VolumeX } from 'lucide-react';
 import {
   apiRequest,
   connectEventStream,
@@ -11,6 +11,8 @@ import {
 import type {
   AiSettings,
   CharacterDoc,
+  ForgeMessage,
+  HeroItem,
   HeroSkill,
   JourneyDoc,
   OkfBundle,
@@ -22,9 +24,10 @@ import type {
   WorldPresenceDoc
 } from './types/game';
 import type { GameStage } from './engine/GameStage';
+import { soundEngine } from './engine/SoundEngine';
 import { AdventureView } from './components/AdventureView';
-import { WorldsAtlasView } from './components/WorldsAtlasView';
-import { HeroesHallView } from './components/HeroesHallView';
+import { WorldsAtlasView, type WorldDraft } from './components/WorldsAtlasView';
+import { HeroesHallView, type CharacterDraft } from './components/HeroesHallView';
 import { OkfInspectorModal } from './components/OkfInspectorModal';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { AccountModal } from './components/AccountModal';
@@ -44,6 +47,7 @@ export default function App() {
   const [user, setUser] = useState<UserProfile>(() => loadLocalUser());
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [activeTab, setActiveTab] = useState<'adventure' | 'worlds' | 'heroes'>('adventure');
+  const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
 
   const [worlds, setWorlds] = useState<WorldDoc[]>([]);
   const [characters, setCharacters] = useState<CharacterDoc[]>([]);
@@ -65,6 +69,7 @@ export default function App() {
 
   const pendingKillsRef = useRef(0);
   const pendingBossDamageRef = useRef(0);
+  const stageRef = useRef<GameStage | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -104,7 +109,6 @@ export default function App() {
     [worlds, activeWorldId]
   );
 
-  // Adapt UI accent variable to current World's palette
   useEffect(() => {
     const accent = activeWorld?.visualTheme?.accentColor || '#d4a359';
     document.documentElement.style.setProperty('--world-accent', accent);
@@ -141,7 +145,6 @@ export default function App() {
     [worldMessages, activeWorld]
   );
 
-  // Real-time SSE Multiplayer Subscription
   useEffect(() => {
     if (!activeWorld) return;
     const disconnect = connectEventStream(user, activeWorld.id, {
@@ -186,7 +189,6 @@ export default function App() {
     return disconnect;
   }, [user, activeWorld?.id]);
 
-  // Presence Heartbeat
   useEffect(() => {
     if (!activeWorld) return;
     const sendHeartbeat = () => {
@@ -218,7 +220,6 @@ export default function App() {
     return () => clearInterval(timer);
   }, [user, activeWorld?.id, activeJourney?.characterName, activeJourney?.level, activeJourney?.mode, activeParty?.id]);
 
-  // Idle Sync Interval (commits accumulated kills/boss damage & claims offline gains)
   useEffect(() => {
     if (!activeJourney) return;
     const syncNow = async (claimOffline = false) => {
@@ -232,6 +233,8 @@ export default function App() {
           journey: JourneyDoc;
           worldBossState?: WorldDoc['bossState'];
           offline?: { elapsedMinutes: number; xpGained: number; goldGained: number };
+          newDrops?: HeroItem[];
+          leveledUp?: boolean;
           bossDefeated?: boolean;
         }>(`/api/journeys/${activeJourney.id}/sync-idle`, {
           method: 'POST',
@@ -244,12 +247,22 @@ export default function App() {
             prev.map((w) => (w.id === activeWorld.id ? { ...w, bossState: res.worldBossState! } : w))
           );
         }
+        if (res.leveledUp) {
+          soundEngine.playLevelUp();
+          showToast(`Subiu para o Nível ${res.journey.level}!`);
+        } else if (res.newDrops && res.newDrops.length > 0) {
+          const drop = res.newDrops[0];
+          stageRef.current?.spawnLootVisual(drop.glowColor || '#5f9dc7');
+          soundEngine.playLoot(drop.rarity === 'epico' || drop.rarity === 'lendario');
+          showToast(`Novo espólio na mochila: ${drop.name}!`);
+        }
         if (claimOffline && res.offline && res.offline.elapsedMinutes >= 1) {
           showToast(
             `Progresso offline (${res.offline.elapsedMinutes}m): +${res.offline.xpGained} XP, +${res.offline.goldGained} Ouro`
           );
         }
         if (res.bossDefeated) {
+          soundEngine.playCanonBell();
           showToast('Chefe de Mundo derrotado! O log.md foi atualizado.');
         }
       } catch {
@@ -276,13 +289,14 @@ export default function App() {
       const res = await apiRequest<{
         journey: JourneyDoc;
         character: CharacterDoc;
-        telemetry: { decisionModel: string; decisionSource: string };
+        telemetry: { decisionModel: string };
       }>('/api/journeys/connect', {
         method: 'POST',
         user,
         aiSettings,
         body: { characterId, worldId }
       });
+      soundEngine.playCanonBell();
       setJourneys((prev) => [res.journey, ...prev.filter((j) => j.id !== res.journey.id)]);
       setCharacters((prev) => (prev.some((c) => c.id === res.character.id) ? prev : [res.character, ...prev]));
       setActiveWorldId(worldId);
@@ -299,9 +313,13 @@ export default function App() {
     if (!activeJourney || busy) return;
     setBusy(true);
     try {
+      if (skill.target !== 'enemy') soundEngine.playShield();
+      else if (skill.vfxType === 'slash_arc') soundEngine.playSlash();
+      else soundEngine.playSpell();
+
       const res = await apiRequest<{
         journey: JourneyDoc;
-        outcome: { damage: number; healAmount: number; canonUpdated?: boolean };
+        outcome: { damage: number; healAmount: number; droppedItem?: HeroItem | null; leveledUp?: boolean; canonUpdated?: boolean };
         worldBossState?: WorldDoc['bossState'];
       }>(`/api/journeys/${activeJourney.id}/action`, {
         method: 'POST',
@@ -314,7 +332,16 @@ export default function App() {
         setWorlds((prev) => prev.map((w) => (w.id === activeWorld.id ? { ...w, bossState: res.worldBossState! } : w)));
       }
       stage?.playSkill(skill, res.outcome.damage, res.outcome.healAmount);
+      if (res.outcome.droppedItem) {
+        stage?.spawnLootVisual(res.outcome.droppedItem.glowColor || '#5f9dc7');
+        soundEngine.playLoot(true);
+        showToast(`Espólio obtido: ${res.outcome.droppedItem.name}!`);
+      }
+      if (res.outcome.leveledUp) {
+        soundEngine.playLevelUp();
+      }
       if (res.outcome.canonUpdated) {
+        soundEngine.playCanonBell();
         showToast('Seu feito entrou para o log.md canônico do mundo!');
       }
     } catch (err) {
@@ -328,9 +355,10 @@ export default function App() {
     if (!activeJourney || busy) return;
     setBusy(true);
     try {
+      soundEngine.playSpell();
       const res = await apiRequest<{
         journey: JourneyDoc;
-        outcome: { damage: number; healAmount: number; vfxHint?: HeroSkill['vfxType']; canonUpdated?: boolean };
+        outcome: { damage: number; healAmount: number; vfxHint?: HeroSkill['vfxType']; droppedItem?: HeroItem | null; canonUpdated?: boolean };
         worldBossState?: WorldDoc['bossState'];
         telemetry: { decisionModel: string };
       }>(`/api/journeys/${activeJourney.id}/action`, {
@@ -344,11 +372,74 @@ export default function App() {
         setWorlds((prev) => prev.map((w) => (w.id === activeWorld.id ? { ...w, bossState: res.worldBossState! } : w)));
       }
       stage?.playNarrativeVfx(res.outcome.vfxHint || 'void_rift', res.outcome.damage, res.outcome.healAmount);
+      if (res.outcome.droppedItem) {
+        stage?.spawnLootVisual(res.outcome.droppedItem.glowColor || '#5f9dc7');
+        soundEngine.playLoot(true);
+      }
       if (res.outcome.canonUpdated) {
+        soundEngine.playCanonBell();
         showToast(`Ação canônica gravada no log.md (${res.telemetry.decisionModel})!`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erro na ação narrativa');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEquipItem = async (itemId: string) => {
+    if (!activeJourney || busy) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ journey: JourneyDoc; equipped: HeroItem }>(`/api/journeys/${activeJourney.id}/equip`, {
+        method: 'POST',
+        user,
+        body: { itemId }
+      });
+      soundEngine.playLoot(true);
+      setJourneys((prev) => prev.map((j) => (j.id === res.journey.id ? res.journey : j)));
+      showToast(`Equipado: ${res.equipped.name}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao equipar item');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCraftItem = async (slot: 'weapon' | 'relic' | 'charm', prompt: string) => {
+    if (!activeJourney || busy) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ journey: JourneyDoc; craftedItem: HeroItem }>(`/api/journeys/${activeJourney.id}/craft-item`, {
+        method: 'POST',
+        user,
+        aiSettings,
+        body: { slot, prompt }
+      });
+      soundEngine.playCraft();
+      setJourneys((prev) => prev.map((j) => (j.id === res.journey.id ? res.journey : j)));
+      showToast(`Forjado na bigorna: ${res.craftedItem.name}!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao forjar item');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCampRest = async () => {
+    if (!activeJourney || busy) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ journey: JourneyDoc }>(`/api/journeys/${activeJourney.id}/camp-rest`, {
+        method: 'POST',
+        user,
+        body: {}
+      });
+      soundEngine.playShield();
+      setJourneys((prev) => prev.map((j) => (j.id === res.journey.id ? res.journey : j)));
+      showToast('Descanso no acampamento: HP e Energia restaurados a 100%!');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao descansar');
     } finally {
       setBusy(false);
     }
@@ -374,23 +465,44 @@ export default function App() {
     }).catch(() => {});
   };
 
-  const handleForgeWorld = async (payload: { prompt: string; fileText: string; referenceUrl: string; images: string[] }) => {
+  const handleDraftWorld = async (payload: {
+    messages: ForgeMessage[];
+    currentDraft: WorldDraft | null;
+    fileText: string;
+    referenceUrl: string;
+    images: string[];
+  }) => {
     setBusy(true);
     try {
-      const res = await apiRequest<{
-        world: WorldDoc;
-        telemetry: { llmModel: string; okfConceptCount: number };
-      }>('/api/ai/forge-world', {
+      return await apiRequest<{ draft: WorldDraft; assistantReply: string; okfPreview?: OkfBundle }>('/api/ai/draft-world', {
         method: 'POST',
         user,
         aiSettings,
         body: payload
       });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Falha ao rascunhar mundo');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCommitWorldDraft = async (draft: WorldDraft) => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ world: WorldDoc; telemetry: { okfConceptCount: number } }>('/api/worlds/commit-draft', {
+        method: 'POST',
+        user,
+        aiSettings,
+        body: { draft, isPublic: true }
+      });
+      soundEngine.playCanonBell();
       setWorlds((prev) => [res.world, ...prev]);
       setActiveWorldId(res.world.id);
-      showToast(`Mundo "${res.world.title}" forjado (${res.telemetry.okfConceptCount} conceitos OKF)!`);
+      showToast(`Mundo "${res.world.title}" consolidado (${res.telemetry.okfConceptCount} conceitos OKF)!`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Falha ao forjar mundo');
+      showToast(err instanceof Error ? err.message : 'Falha ao consolidar mundo');
     } finally {
       setBusy(false);
     }
@@ -414,26 +526,47 @@ export default function App() {
     }
   };
 
-  const handleForgeCharacter = async (payload: { prompt: string; fileText: string; referenceUrl: string; images: string[] }) => {
+  const handleDraftCharacter = async (payload: {
+    messages: ForgeMessage[];
+    currentDraft: CharacterDraft | null;
+    fileText: string;
+    referenceUrl: string;
+    images: string[];
+  }) => {
     setBusy(true);
     try {
-      const res = await apiRequest<{
-        character: CharacterDoc;
-        telemetry: { powerSealed: boolean; llmModel: string };
-      }>('/api/ai/forge-character', {
+      return await apiRequest<{ draft: CharacterDraft; assistantReply: string }>('/api/ai/draft-character', {
         method: 'POST',
         user,
         aiSettings,
         body: payload
       });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Falha ao rascunhar herói');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCommitCharacterDraft = async (draft: CharacterDraft) => {
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ character: CharacterDoc; telemetry: { powerSealed: boolean } }>('/api/characters/commit-draft', {
+        method: 'POST',
+        user,
+        aiSettings,
+        body: { draft, isPublic: true }
+      });
+      soundEngine.playLevelUp();
       setCharacters((prev) => [res.character, ...prev]);
       showToast(
         res.telemetry.powerSealed
-          ? `${res.character.name} forjado com Selo do Despertar (24 pts Nv.1)!`
-          : `${res.character.name} forjado no Salão de Heróis!`
+          ? `${res.character.name} consolidado com Selo do Despertar (24 pts Nv.1)!`
+          : `${res.character.name} consolidado no Salão de Heróis!`
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Falha ao forjar personagem');
+      showToast(err instanceof Error ? err.message : 'Falha ao consolidar herói');
     } finally {
       setBusy(false);
     }
@@ -458,7 +591,6 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Top Bar */}
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
@@ -483,6 +615,14 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
+          <button
+            className="btn btn-sm"
+            title={muted ? 'Ativar áudio procedural' : 'Silenciar áudio'}
+            aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
+            onClick={() => setMuted(soundEngine.toggleMute())}
+          >
+            {muted ? <VolumeX size={14} /> : <Volume2 size={14} color="var(--world-accent)" />}
+          </button>
           <button className="btn btn-sm" onClick={() => setShowAiModal(true)}>
             <Cpu size={14} color="var(--world-accent)" />
             <span>IA {aiSettings.openrouterKey ? '(Conectada)' : '(Local)'}</span>
@@ -514,12 +654,16 @@ export default function App() {
                 partyMessages={partyMessages}
                 fightingBoss={fightingBoss}
                 busyAction={busy}
-                onToggleBoss={() => setFightingBoss((v) => !v)}
+                stageRef={stageRef}
+                onToggleBoss={(force) => setFightingBoss((v) => (typeof force === 'boolean' ? force : !v))}
                 onToggleMode={handleToggleMode}
                 onChangeBiome={handleChangeBiome}
+                onCampRest={handleCampRest}
                 onIdleKill={handleIdleKill}
                 onCastSkill={handleCastSkill}
                 onSendNarrativeAction={handleSendNarrativeAction}
+                onEquipItem={handleEquipItem}
+                onCraftItem={handleCraftItem}
                 onQuickConnect={(charId) => handleConnect(charId, activeWorld.id)}
                 onOpenHeroes={() => setActiveTab('heroes')}
                 onOpenOkf={() => setOkfInspect({ title: activeWorld.title, bundle: activeWorld.okfBundle })}
@@ -607,7 +751,8 @@ export default function App() {
                   });
                   return res.suggestions;
                 }}
-                onForgeWorld={handleForgeWorld}
+                onDraftWorld={handleDraftWorld}
+                onCommitWorldDraft={handleCommitWorldDraft}
               />
             )}
 
@@ -629,7 +774,8 @@ export default function App() {
                   });
                   return res.suggestions;
                 }}
-                onForgeCharacter={handleForgeCharacter}
+                onDraftCharacter={handleDraftCharacter}
+                onCommitCharacterDraft={handleCommitCharacterDraft}
               />
             )}
           </>

@@ -1,5 +1,6 @@
 import dns from 'node:dns';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { sanitizeEmblemSvg } from './okf.js';
 
 export const VALID_ARCHETYPES = ['blade', 'arcanist', 'warden', 'ranger', 'techsmith', 'monolith', 'beast', 'wraith'];
@@ -17,6 +18,14 @@ export const VALID_VFX = [
 ];
 export const VALID_HORIZONS = ['mountains', 'spires', 'floating_isles', 'ruins', 'arches'];
 export const VALID_WEATHERS = ['embers', 'rain', 'snow', 'data_motes', 'mist', 'petals'];
+
+export const RARITY_META = {
+  comum: { label: 'Comum', color: '#aba291', statBudget: 1, order: 1 },
+  incomum: { label: 'Incomum', color: '#4a9b84', statBudget: 2, order: 2 },
+  raro: { label: 'Raro', color: '#5f9dc7', statBudget: 3, order: 3 },
+  epico: { label: 'Épico', color: '#d4a359', statBudget: 4, order: 4 },
+  lendario: { label: 'Lendário', color: '#f07a4b', statBudget: 5, order: 5 }
+};
 
 const GOD_MODE_REGEX = /\b(imortal|onipotente|invenc[ií]vel|infinit[oa]|deus supremo|mata tudo|one[- ]?shot|god[- ]?mode|omnipotent)\b/i;
 
@@ -74,7 +83,6 @@ export function normalizeCharacterBudget(raw = {}, promptContext = '') {
   let currentSum = keys.reduce((acc, k) => acc + clamped[k], 0);
   const powerSealed = rawSum > 28 || GOD_MODE_REGEX.test(promptContext || '');
 
-  // Strictly enforce exact Lv 1 Power Budget = 24
   let guard = 0;
   while (currentSum !== 24 && guard < 100) {
     guard++;
@@ -94,20 +102,21 @@ export function normalizeCharacterBudget(raw = {}, promptContext = '') {
   const rawSkills = Array.isArray(raw.skills) ? raw.skills : [];
   const defaultSkills = [
     { id: 'sk-1', name: 'Golpe Inicial', description: 'Ataque preciso que gera energia.', damageMult: 1.15, cooldownSec: 2.5, cost: 0, vfxType: 'slash_arc', target: 'enemy', effect: 'strike' },
-    { id: 'sk-2', name: 'Ruptura Elemental', description: 'Descarga concentrada contra o alvo.', damageMult: 1.65, cooldownSec: 6, cost: 15, vfxType: 'fireball', target: 'enemy', effect: 'burst' },
-    { id: 'sk-3', name: 'Égide do Despertar', description: 'Ergue proteção e recupera fôlego.', damageMult: 1.0, cooldownSec: 8, cost: 20, vfxType: 'aegis_dome', target: 'self', effect: 'shield_heal' }
+    { id: 'sk-2', name: 'Ruptura Elemental', description: 'Descarga concentrada contra o alvo.', damageMult: 1.65, cooldownSec: 6, cost: 25, vfxType: 'fireball', target: 'enemy', effect: 'burn' },
+    { id: 'sk-3', name: 'Égide do Despertar', description: 'Ergue proteção e recupera fôlego.', damageMult: 1.0, cooldownSec: 8, cost: 30, vfxType: 'aegis_dome', target: 'self', effect: 'shield_heal' }
   ];
 
   const skills = [0, 1, 2].map((idx) => {
     const src = rawSkills[idx] || defaultSkills[idx];
     const target = ['enemy', 'self', 'party'].includes(src.target) ? src.target : 'enemy';
+    const costVal = idx === 0 ? 0 : Math.min(35, Math.max(15, Math.round(Number(src.cost) || defaultSkills[idx].cost)));
     return {
       id: String(src.id || `sk-${idx + 1}`).slice(0, 32),
       name: String(src.name || defaultSkills[idx].name).slice(0, 48),
       description: String(src.description || defaultSkills[idx].description).slice(0, 180),
       damageMult: Number(Math.min(1.85, Math.max(0.85, Number(src.damageMult) || 1.2)).toFixed(2)),
       cooldownSec: Number(Math.min(10, Math.max(2, Number(src.cooldownSec) || 4)).toFixed(1)),
-      cost: Math.min(30, Math.max(0, Math.round(Number(src.cost) || 0))),
+      cost: costVal,
       vfxType: VALID_VFX.includes(src.vfxType) ? src.vfxType : defaultSkills[idx].vfxType,
       target,
       effect: String(src.effect || defaultSkills[idx].effect).slice(0, 24)
@@ -129,11 +138,13 @@ export function normalizeCharacterBudget(raw = {}, promptContext = '') {
     if (Object.keys(statBonus).length === 0) {
       statBonus[idx === 0 ? 'pwr' : 'arc'] = 1;
     }
+    const rarity = RARITY_META[src.rarity] ? src.rarity : 'comum';
     return {
       id: String(src.id || `item-${idx + 1}`).slice(0, 32),
       name: String(src.name || (idx === 0 ? 'Lâmina de Viagem' : 'Amuleto Rúnico')).slice(0, 48),
       slot: ['weapon', 'relic', 'charm'].includes(src.slot) ? src.slot : fallbackSlot,
-      rarity: ['comum', 'incomum', 'raro'].includes(src.rarity) ? src.rarity : 'comum',
+      rarity,
+      glowColor: RARITY_META[rarity].color,
       statBonus,
       lore: String(src.lore || 'Forjado para o ritual de travessia entre mundos.').slice(0, 160)
     };
@@ -151,6 +162,151 @@ export function normalizeCharacterBudget(raw = {}, promptContext = '') {
       ...(raw.visualBlueprint || {}),
       archetype: raw.visualBlueprint?.archetype || raw.archetype
     })
+  };
+}
+
+export function generateLootDrop(world, biomeDifficulty = 1, forcedMinRarity = null) {
+  const rarities = ['comum', 'incomum', 'raro', 'epico', 'lendario'];
+  const roll = Math.random() + (biomeDifficulty - 1) * 0.14;
+  let picked = 'comum';
+  if (roll > 1.12) picked = 'lendario';
+  else if (roll > 0.94) picked = 'epico';
+  else if (roll > 0.72) picked = 'raro';
+  else if (roll > 0.42) picked = 'incomum';
+
+  if (forcedMinRarity && RARITY_META[forcedMinRarity]) {
+    if (RARITY_META[picked].order < RARITY_META[forcedMinRarity].order) {
+      picked = forcedMinRarity;
+    }
+  }
+
+  const slots = ['weapon', 'relic', 'charm'];
+  const slot = slots[Math.floor(Math.random() * slots.length)];
+  const meta = RARITY_META[picked];
+  const worldTag = String(world?.title || 'Fanya').split(':')[0].split(' ')[0];
+
+  const baseNames = {
+    weapon: [
+      { name: 'Lâmina', fem: true },
+      { name: 'Cajado', fem: false },
+      { name: 'Lança', fem: true },
+      { name: 'Rifle Arcano', fem: false },
+      { name: 'Adaga', fem: true }
+    ],
+    relic: [
+      { name: 'Astrolábio', fem: false },
+      { name: 'Relíquia', fem: true },
+      { name: 'Selo', fem: false },
+      { name: 'Prisma', fem: false },
+      { name: 'Núcleo', fem: false }
+    ],
+    charm: [
+      { name: 'Talismã', fem: false },
+      { name: 'Anel', fem: false },
+      { name: 'Coroa', fem: true },
+      { name: 'Pingente', fem: false },
+      { name: 'Égide', fem: true }
+    ]
+  };
+
+  const adjPool = {
+    comum: [
+      { m: 'Gasto', f: 'Gasta' },
+      { m: 'Sólido', f: 'Sólida' },
+      { m: 'Viajante', f: 'Viajante' }
+    ],
+    incomum: [
+      { m: 'Temperado', f: 'Temperada' },
+      { m: 'Rúnico', f: 'Rúnica' },
+      { m: 'Vigilante', f: 'Vigilante' }
+    ],
+    raro: [
+      { m: 'Resplandecente', f: 'Resplandecente' },
+      { m: 'Estelar', f: 'Estelar' },
+      { m: 'Soberano', f: 'Soberana' }
+    ],
+    epico: [
+      { m: 'Ancestral', f: 'Ancestral' },
+      { m: 'do Eclipse', f: 'do Eclipse' },
+      { m: 'do Vórtice', f: 'do Vórtice' }
+    ],
+    lendario: [
+      { m: 'Primordial', f: 'Primordial' },
+      { m: 'Eterno', f: 'Eterna' },
+      { m: 'Cataclísmico', f: 'Cataclísmica' }
+    ]
+  };
+
+  const baseObj = baseNames[slot][Math.floor(Math.random() * baseNames[slot].length)];
+  const adjObj = adjPool[picked][Math.floor(Math.random() * adjPool[picked].length)];
+  const pfx = baseObj.fem ? adjObj.f : adjObj.m;
+  const bName = baseObj.name;
+
+  const statKeys = ['pwr', 'arc', 'vit', 'agi', 'res'];
+  const statBonus = {};
+  let budget = meta.statBudget;
+  while (budget > 0) {
+    const k = statKeys[Math.floor(Math.random() * statKeys.length)];
+    statBonus[k] = (statBonus[k] || 0) + 1;
+    budget--;
+  }
+
+  return {
+    id: `drop-${crypto.randomBytes(5).toString('hex')}`,
+    name: `${bName} ${pfx} de ${worldTag}`.slice(0, 56),
+    slot,
+    rarity: picked,
+    glowColor: meta.color,
+    statBonus,
+    lore: `Espólio ${meta.label.toLowerCase()} recuperado em ${world?.title || 'expedição'}.`
+  };
+}
+
+export function rollEnemyIntent(world, biomeDifficulty = 1, turnCount = 1, isBoss = false) {
+  const base = (12 + biomeDifficulty * 7) * (isBoss ? 1.55 : 1);
+  const intents = [
+    {
+      kind: 'quick_strike',
+      label: 'Investida Veloz',
+      incomingDamage: Math.round(base * 0.9),
+      description: 'Ataque direto difícil de interromper.'
+    },
+    {
+      kind: 'heavy_charge',
+      label: 'Golpe Pesado Carregado',
+      incomingDamage: Math.round(base * 1.65),
+      description: 'Golpe brutal — use Escudo, Congelamento ou Atordoar!'
+    },
+    {
+      kind: 'arcane_drain',
+      label: 'Pulso de Ruptura',
+      incomingDamage: Math.round(base * 1.15),
+      description: 'Drena energia e testa sua resistência.'
+    },
+    {
+      kind: 'fortify',
+      label: 'Postura Defensiva',
+      incomingDamage: Math.round(base * 0.55),
+      description: 'O inimigo recua parcialmente e reforça a guarda.'
+    }
+  ];
+
+  if (isBoss && turnCount % 3 === 0) {
+    return intents[1];
+  }
+  return intents[Math.floor(Math.random() * intents.length)];
+}
+
+export function createInitialCombatState(world, biomeId = '') {
+  const biome = (world?.biomes || []).find((b) => b.id === biomeId) || world?.biomes?.[0];
+  const diff = Number(biome?.difficulty || 1);
+  return {
+    energy: 100,
+    maxEnergy: 100,
+    turnCount: 1,
+    heroStatuses: [],
+    enemyStatuses: [],
+    enemyIntent: rollEnemyIntent(world, diff, 1, false)
   };
 }
 

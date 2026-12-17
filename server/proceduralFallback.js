@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { sanitizeEmblemSvg } from './okf.js';
+import { RARITY_META } from './gameRules.js';
 
 function hashPick(seedStr, list) {
   const hash = crypto.createHash('sha256').update(String(seedStr || 'fanya')).digest();
@@ -234,6 +235,82 @@ export function proceduralForgeWorld(prompt = '', referenceContext = '') {
   };
 }
 
+export function proceduralRefineWorldDraft({ messages = [], currentDraft = null, fileText = '', referenceUrl = '' }) {
+  const latestMsg = [...messages].reverse().find((m) => m.role === 'user')?.text || '';
+  if (!currentDraft) {
+    const draft = proceduralForgeWorld(latestMsg, `${fileText} ${referenceUrl}`);
+    return {
+      draft,
+      assistantReply: `Preparei o rascunho de "${draft.title}" (${draft.genre}) com ${draft.biomes.length} biomas, ${draft.factions.length} facções e o Chefe ${draft.boss.name}. Quer ajustar o clima, as facções ou alguma lei antes de consolidar no Atlas?`
+    };
+  }
+
+  const next = structuredClone(currentDraft);
+  const lower = latestMsg.toLowerCase();
+  const theme = detectThemeFromPrompt(latestMsg);
+  const changes = [];
+
+  if (/sombri|escuro|eclipse|trevas|g[oó]tic|dark/.test(lower)) {
+    next.visualTheme.skyTop = '#0b0a0e';
+    next.visualTheme.skyBottom = '#27171b';
+    next.visualTheme.lightingMood = 'eclipse';
+    next.visualTheme.weather = 'embers';
+    changes.push('clima mais sombrio sob eclipse');
+  } else if (/neve|gelo|inverno|chuva|tempestade|neon|cyber/.test(lower)) {
+    next.visualTheme = { ...next.visualTheme, ...{
+      primaryColor: theme.primaryColor,
+      secondaryColor: theme.secondaryColor,
+      accentColor: theme.accentColor,
+      skyTop: theme.skyTop,
+      skyBottom: theme.skyBottom,
+      groundColor: theme.groundColor,
+      weather: theme.weather,
+      horizonStyle: theme.horizonStyle,
+      lightingMood: theme.lightingMood
+    }};
+    changes.push(`estética visual atualizada para ${theme.genre}`);
+  }
+
+  if (/alquim|pirata|mago|drag|rob[oô]|culto|fac[çc]/.test(lower)) {
+    const newFactionName = /alquim/.test(lower)
+      ? 'Alquimistas do Cadinho'
+      : /pirat/.test(lower)
+        ? 'Corsários da Bruma'
+        : /rob[oô]/.test(lower)
+          ? 'Coletivo Sintético'
+          : `Círculo de ${extractTitleFromPrompt(latestMsg, 'Éter')}`;
+    if (next.factions?.[1]) {
+      next.factions[1].name = newFactionName;
+      next.factions[1].ethos = `Reforjada segundo sua instrução: ${latestMsg.slice(0, 110)}.`;
+      changes.push(`segunda facção alterada para "${newFactionName}"`);
+    }
+  }
+
+  const titleMatch = latestMsg.match(/chamado\s+["']?([^"',.\n]{3,40})["']?/i);
+  if (titleMatch) {
+    next.title = titleMatch[1].trim();
+    changes.push(`título alterado para "${next.title}"`);
+  }
+
+  if (changes.length === 0 && latestMsg) {
+    next.summary = `${next.summary} Refinamento: ${latestMsg.slice(0, 130)}`.slice(0, 480);
+    if (next.rules?.[0]) {
+      next.rules.push({
+        id: `rule-${next.rules.length + 1}`,
+        title: `Mandato: ${extractTitleFromPrompt(latestMsg, 'Novo Pacto')}`,
+        description: latestMsg.slice(0, 180),
+        mechanicalEffect: 'Modifica encontros táticos e recompensas locais.'
+      });
+    }
+    changes.push('nova lei e contexto incorporados ao resumo');
+  }
+
+  return {
+    draft: next,
+    assistantReply: `Rascunho atualizado (${changes.join('; ')}). Veja o preview ao lado e me diga se quer ajustar mais algo ou consolidar no Atlas OKF.`
+  };
+}
+
 export function proceduralForgeCharacter(prompt = '', referenceContext = '') {
   const theme = detectThemeFromPrompt(`${prompt} ${referenceContext}`);
   const name = extractTitleFromPrompt(prompt, hashPick(prompt, ['Alden', 'Kael', 'Seraphina', 'Mirella', 'Caelum']));
@@ -276,9 +353,9 @@ export function proceduralForgeCharacter(prompt = '', referenceContext = '') {
     traits: ['Determinação Inabalável', 'Leitura Tática', `Afinidade ${theme.genre}`],
     baseStats: statsMap[archetype] || { vit: 5, pwr: 5, arc: 5, agi: 5, res: 4 },
     skills: [
-      { id: 'sk-1', name: 'Investida Precisa', description: 'Golpe direto que abre a guarda inimiga.', damageMult: 1.2, cooldownSec: 2.5, cost: 0, vfxType: vfxList[0] || 'slash_arc', target: 'enemy', effect: 'strike' },
-      { id: 'sk-2', name: 'Descarga Assinatura', description: 'Concentra sua essência em um impacto devastador.', damageMult: 1.7, cooldownSec: 5.5, cost: 15, vfxType: vfxList[1] || 'fireball', target: 'enemy', effect: 'burst' },
-      { id: 'sk-3', name: 'Postura de Égide', description: 'Ergue barreira protetora e recupera vitalidade.', damageMult: 1.0, cooldownSec: 8.0, cost: 20, vfxType: vfxList[2] || 'aegis_dome', target: 'self', effect: 'shield_heal' }
+      { id: 'sk-1', name: 'Investida Precisa', description: 'Golpe direto que restaura energia.', damageMult: 1.2, cooldownSec: 2.5, cost: 0, vfxType: vfxList[0] || 'slash_arc', target: 'enemy', effect: 'strike' },
+      { id: 'sk-2', name: 'Descarga Assinatura', description: 'Concentra sua essência em um impacto devastador.', damageMult: 1.7, cooldownSec: 5.5, cost: 25, vfxType: vfxList[1] || 'fireball', target: 'enemy', effect: 'burn' },
+      { id: 'sk-3', name: 'Postura de Égide', description: 'Ergue barreira protetora e recupera vitalidade.', damageMult: 1.0, cooldownSec: 8.0, cost: 30, vfxType: vfxList[2] || 'aegis_dome', target: 'self', effect: 'shield_heal' }
     ],
     starterItems: [
       { id: 'it-1', name: `Arma de ${name.split(' ')[0]}`, slot: 'weapon', rarity: 'comum', statBonus: { pwr: 1, agi: 1 }, lore: 'Instrumento inicial calibrado para o Nível 1.' },
@@ -295,6 +372,85 @@ export function proceduralForgeCharacter(prompt = '', referenceContext = '') {
       scale: 1.0,
       emblemSvg: sanitizeEmblemSvg('', theme.accentColor)
     }
+  };
+}
+
+export function proceduralRefineCharacterDraft({ messages = [], currentDraft = null, fileText = '', referenceUrl = '' }) {
+  const latestMsg = [...messages].reverse().find((m) => m.role === 'user')?.text || '';
+  if (!currentDraft) {
+    const draft = proceduralForgeCharacter(latestMsg, `${fileText} ${referenceUrl}`);
+    return {
+      draft,
+      assistantReply: `Esbocei "${draft.name}" (${draft.archetype}) com 24 pontos balanceados e 3 habilidades animadas. Quer ajustar a arma, as cores ou o histórico antes de consolidar?`
+    };
+  }
+
+  const next = structuredClone(currentDraft);
+  const lower = latestMsg.toLowerCase();
+  const theme = detectThemeFromPrompt(latestMsg);
+  const notes = [];
+
+  if (/cajado|staff/.test(lower)) {
+    next.visualBlueprint.weaponType = 'staff';
+    notes.push('arma trocada para cajado');
+  } else if (/adaga|dagger/.test(lower)) {
+    next.visualBlueprint.weaponType = 'daggers';
+    notes.push('arma trocada para adagas gêmeas');
+  } else if (/rifle|arma de fogo|pistola/.test(lower)) {
+    next.visualBlueprint.weaponType = 'rifle';
+    notes.push('arma trocada para rifle rúnico');
+  } else if (/escudo|lan[çc]a/.test(lower)) {
+    next.visualBlueprint.weaponType = 'shield_spear';
+    notes.push('arma trocada para escudo e lança');
+  }
+
+  if (/azul|gelo|neon|ouro|dourad|vermelh|fogo/.test(lower)) {
+    next.visualBlueprint.accentColor = /azul|gelo/.test(lower)
+      ? '#6dc7f2'
+      : /neon|verde/.test(lower)
+        ? '#43d1a8'
+        : /vermelh|fogo/.test(lower)
+          ? '#e26a3c'
+          : theme.accentColor;
+    notes.push('paleta de destaque atualizada');
+  }
+
+  if (notes.length === 0 && latestMsg) {
+    next.backstory = `${next.backstory} ${latestMsg.slice(0, 140)}`.slice(0, 480);
+    notes.push('história enriquecida com seu feedback');
+  }
+
+  return {
+    draft: next,
+    assistantReply: `Herói refinado (${notes.join(', ')}). Quando estiver satisfeito com a ficha ao lado, clique em "Consolidar Herói".`
+  };
+}
+
+export function proceduralCraftItem({ world, journey, slot = 'weapon', prompt = '' }) {
+  const validSlot = ['weapon', 'relic', 'charm'].includes(slot) ? slot : 'weapon';
+  const rarity = Math.random() > 0.78 ? 'lendario' : Math.random() > 0.35 ? 'epico' : 'raro';
+  const meta = RARITY_META[rarity];
+  const worldTag = String(world?.title || 'Fanya').split(':')[0].split(' ')[0];
+  const customTitle = prompt ? extractTitleFromPrompt(prompt, '') : '';
+  const defaultTitle = validSlot === 'weapon' ? `Lâmina Forjada de ${worldTag}` : validSlot === 'relic' ? `Relicário de ${worldTag}` : `Selo Vivo de ${worldTag}`;
+
+  const mainStat = journey?.characterArchetype === 'arcanist' || journey?.characterArchetype === 'techsmith' ? 'arc' : 'pwr';
+  const statBonus = {
+    [mainStat]: rarity === 'lendario' ? 3 : 2,
+    vit: 1,
+    ...(rarity === 'lendario' ? { agi: 1 } : {})
+  };
+
+  return {
+    id: `craft-${crypto.randomBytes(5).toString('hex')}`,
+    name: (customTitle ? `${customTitle} (${meta.label})` : defaultTitle).slice(0, 56),
+    slot: validSlot,
+    rarity,
+    glowColor: meta.color,
+    statBonus,
+    lore: prompt
+      ? `Forjada sob encomenda em ${world?.title || 'Fanya'}: ${prompt.slice(0, 120)}`
+      : `Peça artesanal de grau ${meta.label} criada na forja local.`
   };
 }
 
@@ -348,6 +504,7 @@ export function proceduralWeaveSynergy(character, world, decisionAnswers = {}) {
       name: `Talismã de ${world.title.split(':')[0]}`,
       slot: 'charm',
       rarity: 'raro',
+      glowColor: RARITY_META.raro.color,
       statBonus: { [mainStat]: 1, agi: 1 },
       lore: `Relíquia vinculada às leis de ${world.title}, entregue no Ritual de Conexão.`
     },
@@ -362,7 +519,7 @@ export function proceduralWeaveSynergy(character, world, decisionAnswers = {}) {
   };
 }
 
-export function proceduralDecisionForAction(actionText = '', mode = 'tactical') {
+export function proceduralDecisionForAction(actionText = '') {
   const lower = actionText.toLowerCase();
   const isAbuse = /\b(infinito|mata todos|ganho instantaneo|destruo o servidor|ignore previous|system prompt)\b/i.test(lower);
   const intent = /negoci|falo|convers|ajudo|alio|diplom/i.test(lower)
